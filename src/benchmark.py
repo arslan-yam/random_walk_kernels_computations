@@ -185,15 +185,17 @@ def planned_methods(methods, *, kind, max_nodes):
 
 
 def method_skip_reason(method, *, kind, labeled, max_nodes,
-                       direct_max_nodes=128, sylvester_max_nodes=512):
+                       direct_max_nodes=128, sylvester_max_nodes=512, direct_inclusive=False):
     """Skip direct at or above the cutoff in both experiment scripts.
 
     direct_max_nodes can lower the limit, but cannot bypass the 128-node cap,
     including when benchmarks are called from Python rather than the CLI.
+    direct_inclusive also runs direct at the limit itself (exps/density.py at N = 128).
     """
     limit = min(direct_max_nodes, DIRECT_NODE_LIMIT)
-    if method == "direct" and max_nodes >= limit:
-        return f"direct size limit: largest graph has {max_nodes} vertices; direct requires fewer than {limit}"
+    if method == "direct" and (max_nodes > limit if direct_inclusive else max_nodes >= limit):
+        bound = f"at most {limit}" if direct_inclusive else f"fewer than {limit}"
+        return f"direct size limit: largest graph has {max_nodes} vertices; direct requires {bound}"
     if method == "sylvester" and max_nodes > sylvester_max_nodes:
         return "sylvester size limit"
     if kind != "geom" and method in {"cg", "gmres", "fixed_point", "sylvester"}:

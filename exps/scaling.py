@@ -115,7 +115,8 @@ def compute_pair(runs, Ps, vs, ws, config, labeled, seed, *, n_nodes, args, tag)
         record = {**run, "status": "ok", "time_sec": None}
         reason = method_skip_reason(run["method"], kind=config.kind, labeled=labeled, max_nodes=n_nodes,
                                     direct_max_nodes=args.direct_max_nodes,
-                                    sylvester_max_nodes=args.sylvester_max_nodes)
+                                    sylvester_max_nodes=args.sylvester_max_nodes,
+                                    direct_inclusive=getattr(args, "direct_inclusive", False))
         if reason:
             records.append({**record, "status": "skipped", "reason": reason})
             continue

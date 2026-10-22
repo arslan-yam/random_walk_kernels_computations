@@ -77,12 +77,16 @@ def style(name, names):
 #  Record access and aggregation
 # ----------------------------------------------------------------------
 def load(paths):
-    """Merge records (and q/n aggregates and references) per experiment."""
+    """Merge records (and q/n aggregates and references) per experiment and v, w distribution.
+
+    Runs with different --u-w-distribution compute different kernels and are never averaged together.
+    """
     by_experiment = defaultdict(lambda: defaultdict(list))
     for path in paths:
         payload = json.loads(Path(path).read_text())
+        distribution = payload.get("metadata", {}).get("cli", {}).get("u_w_distribution", "normal")
         for key in ("records", "aggregates", "references", "summaries"):
-            by_experiment[payload["experiment"]][key] += payload.get(key, [])
+            by_experiment[payload["experiment"], distribution][key] += payload.get(key, [])
     return by_experiment
 
 
@@ -237,6 +241,14 @@ def plot_lambda(records, out, metric):
             line_figure(rows, "lmbd", "λ", [("Gram time, s", unbiased_only(runtime), True, True), *quality,
                         ("relative error", unbiased_only(error(metric)), True, False)],
                         f"λ sweep, {dataset}, {case}", out/f"lambda_{dataset}_{case}.png", xlog=False)
+
+
+def plot_density(records, out, metric):
+    for case in cases(records):
+        rows = [r for r in records if r.get("case") == case]
+        line_figure(rows, "p_er", "edge probability p", [("runtime, s", unbiased_only(runtime), True, True),
+                    ("relative error of k(G1, G2)", unbiased_only(pair_error(metric)), True, False)],
+                    f"Density, {case}", out/f"density_{case}.png", xlog=False)
 
 
 # ----------------------------------------------------------------------
@@ -531,6 +543,7 @@ PLOTS = {"scaling": lambda d, o, m: plot_scaling(d["records"], o, m),
          "tu_svm": lambda d, o, m: plot_tu_svm(d["records"], o, m),
          "gram_time": lambda d, o, m: plot_gram_time(d["records"], o, m),
          "lambda_sweep": lambda d, o, m: plot_lambda(d["records"], o, m),
+         "density": lambda d, o, m: plot_density(d["records"], o, m),
          "q_sampling": plot_q, "n_sampling": plot_n, "convergence": plot_convergence,
          "ridge": lambda d, o, m: plot_tu_svm(d["records"], o, m, prefix="ridge",
                                               models=("kernel ridge on Gram", "ridge on features"), gram_time=False)}
@@ -543,8 +556,12 @@ def main(argv=None):
     parser.add_argument("--error-metric", default="offdiagonal_mean_rel",
                         help="Key of src.gram.matrix_errors, e.g. mean_rel or relative_frobenius.")
     args = parser.parse_args(argv)
-    for experiment, data in load(args.results).items():
-        PLOTS[experiment](data, Path(args.out_dir), args.error_metric)
+    for (experiment, distribution), data in load(args.results).items():
+        # The default (normal) keeps the plain output directory; other distributions get a subdirectory.
+        out = Path(args.out_dir) if distribution == "normal" else Path(args.out_dir)/f"uw_{distribution}"
+        if out != Path(args.out_dir):
+            print(f"{experiment}: v, w = {distribution} -> {out}")
+        PLOTS[experiment](data, out, args.error_metric)
 
 
 if __name__ == "__main__":
