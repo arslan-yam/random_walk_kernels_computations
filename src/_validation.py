@@ -50,8 +50,12 @@ def boundaries(v, w, n=None):
     return v / v.sum(), w
 
 
-def normalized_input(P, v, w, labeled=False):
-    """Accept substochastic rows; missing row mass represents a killed walk."""
+def normalized_input(P, v, w, labeled=False, row_normalized=True):
+    """Accept substochastic rows; missing row mass represents a killed walk.
+
+    row_normalized=False accepts any nonnegative matrix, e.g. the unnormalized
+    adjacency of the classical RWK; walk weights then grow with the row masses.
+    """
     v, w = boundaries(v, w)
     n = len(v)
     if labeled:
@@ -60,15 +64,15 @@ def normalized_input(P, v, w, labeled=False):
     else:
         P = matrix(P, n)
         total = P
-    if np.any(np.asarray(total.sum(axis=1)).ravel() > 1 + 1e-10):
+    if row_normalized and np.any(np.asarray(total.sum(axis=1)).ravel() > 1 + 1e-10):
         raise ValueError("input must be row-normalized (total row masses <= 1)")
     return P, v, w
 
 
-def dataset_inputs(Ps, vs, ws, labeled=False):
+def dataset_inputs(Ps, vs, ws, labeled=False, row_normalized=True):
     if not (len(Ps) == len(vs) == len(ws)):
         raise ValueError("Ps, vs and ws must have the same length")
-    return [normalized_input(P, v, w, labeled) for P, v, w in zip(Ps, vs, ws)]
+    return [normalized_input(P, v, w, labeled, row_normalized) for P, v, w in zip(Ps, vs, ws)]
 
 
 def corrected_gram(first, second, scale=1.0):

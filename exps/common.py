@@ -36,8 +36,8 @@ from sklearn.model_selection import KFold, StratifiedKFold
 from sklearn.multiclass import OneVsOneClassifier
 from sklearn.svm import SVR, LinearSVC, LinearSVR
 
-import dataset_bench as tu
-from src import gram, gvoys, mcrwk, utils
+from legacy import dataset_bench as tu
+from src import gram, gvoys, mcrwk, utils, variance
 from src.benchmark import (CG_REFERENCE_MIN_NODES, DIRECT_NODE_LIMIT, DISTRIBUTIONS,
     KernelConfig, build_inputs, compute_kernel, method_seed, method_skip_reason,
     option, reference_method, runtime_metadata)
@@ -71,7 +71,18 @@ def add_kernel_arguments(parser, *, gvoys_samples, output_dir, mc_diagonals=("un
     option(parser,"methods",nargs="+",choices=METHODS,default=list(METHODS),
            help="mc_matched: m=c*N; mc_fixed: one run per --mc-fixed-m. Sylvester runs only unlabeled.")
     option(parser,"kind",choices=["geom","exp"],default="geom")
-    option(parser,"lmbd",type=float,default=0.7)
+    option(parser,"lmbd",type=float,default=0.7,help="lambda for --matrix P (row-normalized D^-1 A).")
+    option(parser,"matrix",choices=list(utils.MATRICES),default="P",
+           help="P = D^-1 A (paper v1) or A = unnormalized adjacency (classical RWK, lambda = c / rho_max^2).")
+    option(parser,"c",type=float,default=0.3,help="--matrix A: lambda = c / rho_max^2 over the graphs of one run.")
+    option(parser,"length_beta",default=None,
+           help="MCRWK lengths ~ (1-beta) beta^k with weights mu_K/pi_K: a float, or 'auto' "
+                "(src.variance.choose_beta). Default: auto for --matrix A, mu/C lengths for P.")
+    option(parser,"solver_tols",type=float,nargs="+",default=[],
+           help="Extra CG / FPI runs at these tolerances (named cg@tol=..., fixed_point@tol=...); "
+                "the reference stays CG at --solver-tol.")
+    option(parser,"anchor_fractions",type=float,nargs="+",default=[1.0],
+           help="GVoys runs, one per anchor fraction r/N (1 = all vertices are anchors, named gvoys).")
     option(parser,"u_w_distribution",choices=DISTRIBUTIONS,default="normal",
            help="Boundary vectors v and w; normal = normalized |N(0,1)| draws (avoids the uniform degenerate kernel).")
     option(parser,"n_samples_gvoys",type=int,default=gvoys_samples,
@@ -85,7 +96,7 @@ def add_kernel_arguments(parser, *, gvoys_samples, output_dir, mc_diagonals=("un
     option(parser,"calibration_repeats",type=int,default=3,help="Timings per calibration point (median is used).")
     option(parser,"n_label_samples_per_length",type=int,default=1,
            help="Labeled MCRWK: label sequences per length; m counts all feature columns.")
-    option(parser,"q_sampling_kind",choices=["uniform","norm_fro","norm_l1","random"],default="uniform")
+    option(parser,"q_sampling_kind",choices=["uniform","norm_fro","norm_l1","random","label_freq"],default="uniform")
     option(parser,"solver_tol",type=float,default=1e-10)
     option(parser,"max_iter",type=int,default=5000)
     option(parser,"direct_max_nodes",type=int,default=DIRECT_NODE_LIMIT,
@@ -107,6 +118,14 @@ def validate_kernel_arguments(parser, args):
         parser.error("MC budgets must be positive")
     if not 0 <= args.direct_max_nodes <= DIRECT_NODE_LIMIT:
         parser.error("direct_max_nodes must be between 0 and 128")
+    if not 0 < args.c < 1 or any(not 0 < t < 1 for t in args.solver_tols) \
+            or any(not 0 < a <= 1 for a in args.anchor_fractions):
+        parser.error("require 0 < c < 1, 0 < solver tolerances < 1 and 0 < anchor fractions <= 1")
+    if args.length_beta not in (None, "auto"):
+        try:
+            args.length_beta = float(args.length_beta)
+        except ValueError:
+            parser.error("--length-beta must be a float in (0, 1) or 'auto'")
     try:
         kernel_config(args)
     except ValueError as exc:
@@ -114,12 +133,50 @@ def validate_kernel_arguments(parser, args):
 
 
 def kernel_config(args, lmbd=None):
+    """Config before the inputs are known; with --matrix A, adapt_config() sets lambda and beta."""
+    beta = getattr(args, "length_beta", None)
     return KernelConfig(kind=args.kind, lmbd=args.lmbd if lmbd is None else lmbd,
+        matrix=getattr(args, "matrix", "P"), length_beta=beta if isinstance(beta, float) else None,
         n_samples_gvoys=args.n_samples_gvoys,
         n_label_samples_per_length=args.n_label_samples_per_length,
         q_sampling_kind=args.q_sampling_kind, p_halt=args.p_halt,
         anchor_fraction=args.anchor_fraction, block_size=args.block_size,
         solver_tol=args.solver_tol, max_iter=args.max_iter).validate()
+
+
+def adapt_config(config, Ps, args, labeled, seed=0):
+    """lambda = c / rho_max^2 (matrix A) and the MCRWK length proposal beta for these inputs.
+
+    Returns (config, info). rho_max is taken over the given graphs, so every
+    pair of them converges; beta="auto" uses src.variance.choose_beta (time in
+    info["beta"]["calibration_sec"], a per-dataset setup cost, not per pair).
+    """
+    info = {"matrix": config.matrix}
+    if config.matrix == "A":
+        rho = utils.rho_max(Ps)
+        config = replace(config, lmbd=utils.lambda_from_c(args.c, rho))
+        info.update(rho_max=rho, c=args.c)
+    info["lmbd"] = config.lmbd
+    beta = getattr(args, "length_beta", None)
+    if beta == "auto" or (beta is None and config.matrix == "A"):
+        q = None
+        if labeled:
+            labels = sorted(set().union(*(P.keys() for P in Ps)))
+            kind = config.q_sampling_kind if config.q_sampling_kind != "random" else "uniform"
+            q = dict(zip(labels, mcrwk.q_sampling_dataset(Ps, labels, kind)))
+        choice = variance.choose_beta(Ps, config.lmbd, q, seed=seed)
+        config = replace(config, length_beta=choice["beta"])
+        info["beta"] = choice
+    info["length_beta"] = config.length_beta
+    return config.validate(), info
+
+
+def run_config(config, run):
+    """Per-run config: MCRWK budget, CG/FPI tolerance or GVoys anchor fraction."""
+    if run["method"] == "mc":
+        config = with_mc_budget(config, run["m"])
+    overrides = run.get("overrides")
+    return replace(config, **overrides).validate() if overrides else config
 
 
 def with_mc_budget(config, m):
@@ -150,12 +207,14 @@ def feature_outputs(method, Ps, vs, ws, config, seed, labeled, want_grams):
         sample = mcrwk.random_walk_kernel_mc_features(Ps, vs, ws, utils.mu_func_gen(config.kind, config.lmbd),
             config.kind, n_length_samples=config.lengths if labeled else config.n_samples_mc,
             n_label_samples_per_length=config.n_label_samples_per_length, n_walk_reps=config.n_walk_reps,
-            q_sampling_kind=config.q_sampling_kind, seed=seed, labeled=labeled)
+            q_sampling_kind=config.q_sampling_kind, seed=seed, labeled=labeled,
+            length_beta=config.length_beta, row_normalized=config.row_normalized)
         X = np.sqrt(sample.scale)*sample.features
     else:
         X = gvoys.random_walk_kernel_gvoys_features(Ps, vs, ws, labeled, anchor_fraction=config.anchor_fraction,
             kind=config.kind, lambda_coeff=config.lmbd, p_halt=config.p_halt,
-            nb_random_walks=config.n_samples_gvoys, seed=seed, block_size=config.block_size)
+            nb_random_walks=config.n_samples_gvoys, seed=seed, block_size=config.block_size,
+            row_normalized=config.row_normalized)
     feature_time = time.perf_counter()-t0
     if not want_grams:
         return X, {}, feature_time, None
@@ -204,8 +263,9 @@ def calibrate_mc_c(Ps, vs, ws, config, labeled, n_ref, seed, repeats=3, steps=3)
             "calibration_time_sec": time.perf_counter()-t0}
 
 
-def expand_methods(methods, n_ref, fixed_ms, c=None):
-    """One run per method; mc_fixed expands to one run per budget."""
+def expand_methods(methods, n_ref, fixed_ms, c=None, solver_tols=(), anchor_fractions=(1.0,), reference_tol=1e-10):
+    """One run per method; mc_fixed expands to one run per budget, CG/FPI to one run per extra
+    tolerance (cg@tol=...), GVoys to one run per anchor fraction (gvoys@a=...; a = 1 is "gvoys")."""
     runs = []
     for method in methods:
         if method == "mc_fixed":
@@ -213,8 +273,17 @@ def expand_methods(methods, n_ref, fixed_ms, c=None):
         elif method == "mc_matched":
             runs.append({"name": "mc_cN", "method": "mc", "variant": "matched",
                          "m": max(1, round(c*n_ref)), "c": c})
+        elif method == "gvoys":
+            for a in anchor_fractions or (1.0,):
+                runs.append({"name": "gvoys" if a == 1 else f"gvoys@a={a:g}", "method": "gvoys",
+                             "variant": "anchors" if a < 1 else None, "anchor_fraction": a,
+                             "overrides": {"anchor_fraction": a}})
         else:
             runs.append({"name": method, "method": method, "variant": None})
+            if method in ("cg", "fixed_point"):
+                runs += [{"name": f"{method}@tol={t:g}", "method": method, "variant": "tolerance",
+                          "solver_tol": t, "overrides": {"solver_tol": t}}
+                         for t in solver_tols if t != reference_tol]
     return runs
 
 
@@ -251,7 +320,7 @@ def compute_methods(runs, Ps, vs, ws, config, labeled, seed, *, max_nodes, args,
         if reason:
             records += [{**row, "status": "skipped", "reason": reason} for row in rows.values()]
             continue
-        cfg = with_mc_budget(config, run["m"]) if run["method"] == "mc" else config
+        cfg = run_config(config, run)
         method_rng_seed = method_seed(seed, run["method"])
         print(f"{tag} {run['name']} ...", end=" ", flush=True)
         try:
@@ -306,9 +375,9 @@ def graph_stats(graphs, labeled):
     return stats
 
 
-def timed_inputs(graphs, distribution, labeled, seed):
+def timed_inputs(graphs, distribution, labeled, seed, matrix="P"):
     t0 = time.perf_counter()
-    Ps, vs, ws = build_inputs(graphs, distribution, labeled, seed)
+    Ps, vs, ws = build_inputs(graphs, distribution, labeled, seed, matrix)
     return Ps, vs, ws, time.perf_counter()-t0
 
 
@@ -319,6 +388,7 @@ def matched_c(args, config, labeled, calibration_inputs, n_ref, seed):
     if args.mc_c is not None:
         return args.mc_c, {"c": args.mc_c, "source": "cli"}
     Ps, vs, ws = calibration_inputs()
+    config, _ = adapt_config(config, Ps, args, labeled, seed)
     calibration = calibrate_mc_c(Ps, vs, ws, config, labeled, n_ref, seed, args.calibration_repeats)
     print(f"  calibrated c={calibration['c']:.4g} (m={calibration['m']} at N={n_ref:.4g}, "
           f"GVoys {calibration['gvoys_time_sec']:.3g}s)", flush=True)
@@ -341,9 +411,28 @@ def new_payload(experiment, args):
 
 
 def save(payload, path):
-    """Rewrite the whole file so interrupted long runs keep finished rows."""
+    """Rewrite the whole file atomically, so a killed or requeued job keeps a valid JSON of finished rows."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, allow_nan=False)+"\n")
+    tmp = path.with_name(path.name+".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, allow_nan=False)+"\n")
+    tmp.replace(path)
+
+
+def resume_payload(path, experiment, args):
+    """The payload of an earlier (partial) run at the same --output path, or a new one.
+
+    Cluster jobs are requeued from the start after maintenance; with a fixed
+    --output they continue after the last finished row. A different CLI is refused.
+    """
+    if path.exists():
+        payload = json.loads(path.read_text())
+        old = {k: v for k, v in payload["metadata"].get("cli", {}).items() if k not in ("output", "fail_fast")}
+        new = {k: v for k, v in vars(args).items() if k not in ("output", "fail_fast")}
+        if json.loads(json.dumps(new)) != old:
+            raise SystemExit(f"{path} exists with different options; remove it or choose another --output")
+        payload.setdefault("resumed", []).append(datetime.now(timezone.utc).isoformat())
+        return payload
+    return new_payload(experiment, args)
 
 
 def failed(records):

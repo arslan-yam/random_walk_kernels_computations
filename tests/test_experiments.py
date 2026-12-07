@@ -11,9 +11,9 @@ import unittest
 import numpy as np
 from numpy.testing import assert_array_equal
 
-from dataset_bench import normalize_gram_matrix
-from graph_gp import gp_predict
-from kernel_kmeans import kernel_kmeans
+from legacy.dataset_bench import normalize_gram_matrix
+from legacy.graph_gp import gp_predict
+from legacy.kernel_kmeans import kernel_kmeans
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ExperimentTests(unittest.TestCase):
     def run_synthetic(self, output, methods, *extra):
         return subprocess.run(
-            [sys.executable, str(ROOT / "synthetic_bench.py"),
+            [sys.executable, str(ROOT / "legacy" / "synthetic_bench.py"),
              "--n-graphs", "3", "--n-nodes", "6", "--graph-type", "ba",
              "--u-w-distribution", "random", "--n-samples-mc", "35",
              "--mc-budget-mode", "total", "--n-samples-gvoys", "17",

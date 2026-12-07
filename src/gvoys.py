@@ -1,4 +1,8 @@
-"""GVoys for the same normalized RWK as MCRWK.
+"""GVoys for the same RWK as MCRWK (P = D^-1 A, or symmetric A with row_normalized=False).
+
+Cost per outer sample and graph: O(N / p_halt + r) with r = anchor_fraction * N
+anchors (sparse loads, Sec. 3.5 of the GVoys paper), i.e. linear in N even
+with few anchors; the Horvitz-Thompson factor N / r keeps it unbiased.
 
 Public kernels accept P=D^-1 A (or label restrictions of P). Internally they
 use the equivalent symmetric matrices S and transformed boundary weights.
@@ -50,8 +54,8 @@ class _Graph:
     w: np.ndarray
 
 
-def _prepare(P, v, w, labeled):
-    S, v, w = symmetric_inputs(P, v, w, labeled)
+def _prepare(P, v, w, labeled, row_normalized=True):
+    S, v, w = symmetric_inputs(P, v, w, labeled, row_normalized)
     n = len(v)
     entries = [[] for _ in range(n)]
     matrices = S.items() if labeled else [(None, S)]
@@ -119,7 +123,7 @@ def _feature(graph, shared, seed, graph_id, walk_id, kind, lam, p_halt, anchor_f
 
 def _dataset(Ps, vs, ws, *, labeled, anchor_fraction, kind, lambda_coeff,
              p_halt, nb_random_walks, block_size, seed, max_walk_length=None,
-             base_nb_walk_index=0, return_features=False):
+             base_nb_walk_index=0, return_features=False, row_normalized=True):
     """Gram F F^T / samples, or with return_features the scaled features F / sqrt(samples)."""
     kind = _kind(kind)
     lam = kernel_parameter(kind, lambda k: lambda_coeff**k / (math.factorial(k) if kind == "exp" else 1))
@@ -134,7 +138,7 @@ def _dataset(Ps, vs, ws, *, labeled, anchor_fraction, kind, lambda_coeff,
     if int(seed) != seed or seed < 0 or base_nb_walk_index < 0:
         raise ValueError("seed and base_nb_walk_index must be nonnegative integers")
     seed = int(seed)
-    graphs = [_prepare(P,v,w,labeled) for P,v,w in zip(Ps,vs,ws)]
+    graphs = [_prepare(P,v,w,labeled,row_normalized) for P,v,w in zip(Ps,vs,ws)]
     labels = sorted(set().union(*(P.keys() for P in Ps))) if labeled else []
     result = np.zeros((len(graphs), len(graphs)))
     blocks = []
@@ -160,7 +164,7 @@ def _dataset(Ps, vs, ws, *, labeled, anchor_fraction, kind, lambda_coeff,
 
 def random_walk_kernel_gvoys_dataset(Ps, vs, ws, anchor_fraction=1., kind="exp",
         lambda_coeff=LAMBDA_COEFF, p_halt=P_HALT, nb_random_walks=NB_RANDOM_WALKS,
-        seed=42, block_size=64, max_walk_length=None):
+        seed=42, block_size=64, max_walk_length=None, row_normalized=True):
     """Normalized unlabeled RWK. Budget is outer features per start vertex.
 
     Each feature uses one left/right walk construction, without an extra
@@ -169,28 +173,29 @@ def random_walk_kernel_gvoys_dataset(Ps, vs, ws, anchor_fraction=1., kind="exp",
     """
     return _dataset(Ps,vs,ws,labeled=False,anchor_fraction=anchor_fraction,kind=kind,
         lambda_coeff=lambda_coeff,p_halt=p_halt,nb_random_walks=nb_random_walks,
-        block_size=block_size,seed=seed,max_walk_length=max_walk_length)
+        block_size=block_size,seed=seed,max_walk_length=max_walk_length,row_normalized=row_normalized)
 
 
 def random_walk_kernel_gvoys_features(Ps, vs, ws, labeled=False, anchor_fraction=1., kind="exp",
         lambda_coeff=LAMBDA_COEFF, p_halt=P_HALT, nb_random_walks=NB_RANDOM_WALKS,
-        seed=42, block_size=64, max_walk_length=None):
+        seed=42, block_size=64, max_walk_length=None, row_normalized=True):
     """Features X (graphs x samples) of the same walks as the dataset Gram: X X^T = Gram.
 
     Linear models on X avoid the graphs x graphs matrix entirely.
     """
     return _dataset(Ps,vs,ws,labeled=labeled,anchor_fraction=anchor_fraction,kind=kind,
         lambda_coeff=lambda_coeff,p_halt=p_halt,nb_random_walks=nb_random_walks,
-        block_size=block_size,seed=seed,max_walk_length=max_walk_length,return_features=True)
+        block_size=block_size,seed=seed,max_walk_length=max_walk_length,return_features=True,
+        row_normalized=row_normalized)
 
 
 def random_walk_kernel_gvoys_labeled_dataset(Ps_labeled, vs, ws, anchor_fraction=1.,
         kind="exp", lambda_coeff=LAMBDA_COEFF, p_halt=P_HALT,
-        nb_random_walks=NB_RANDOM_WALKS, seed=42, block_size=64, max_walk_length=None):
+        nb_random_walks=NB_RANDOM_WALKS, seed=42, block_size=64, max_walk_length=None, row_normalized=True):
     """Edge-labeled normalized RWK, using independent shared Rademacher signs."""
     return _dataset(Ps_labeled,vs,ws,labeled=True,anchor_fraction=anchor_fraction,kind=kind,
         lambda_coeff=lambda_coeff,p_halt=p_halt,nb_random_walks=nb_random_walks,
-        block_size=block_size,seed=seed,max_walk_length=max_walk_length)
+        block_size=block_size,seed=seed,max_walk_length=max_walk_length,row_normalized=row_normalized)
 
 
 def random_walk_kernel_gvoys_dataset_block(Ps, vs, ws, anchor_fraction=1., kind="exp",

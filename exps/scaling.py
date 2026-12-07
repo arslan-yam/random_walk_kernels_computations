@@ -45,7 +45,7 @@ def add_graph_arguments(parser):
     option(parser,"ws_k",type=int)
     option(parser,"n_labels",type=int,default=3,help="Edge labels, each drawn with probability 1/n_labels.")
     option(parser,"n_graphs",type=int,default=2,
-           help="Graphs per run (exps/convergence.py); scaling and the synthetic lambda sweep use one pair.")
+           help="Graphs per run (exps/aistats/convergence.py); scaling and the synthetic lambda sweep use one pair.")
     option(parser,"n_repeats",type=int,default=3,help="Independent graphs, boundary vectors and estimator seeds.")
     option(parser,"graph_seed",type=int,default=0)
 
@@ -74,7 +74,7 @@ def synthetic_calibration(args, config, labeled, n_nodes):
     """c for mc_matched, timed on separate graphs of n_nodes vertices."""
     def inputs():
         graphs = make_graphs(n_nodes, args, labeled, CALIBRATION_SEED_OFFSET)
-        return build_inputs(graphs, args.u_w_distribution, labeled, args.seed)
+        return build_inputs(graphs, args.u_w_distribution, labeled, args.seed, args.matrix)
     if "mc_matched" in args.methods and args.mc_c is None:
         print(f"calibrating c at N={n_nodes} ...", flush=True)
     return common.matched_c(args, config, labeled, inputs, n_nodes, args.seed)
@@ -84,24 +84,26 @@ def pair_kernel(method, Ps, vs, ws, config, seed, labeled):
     """k(G1, G2) alone: no diagonal entries and no Gram matrix."""
     (P1, P2), (v1, v2), (w1, w2) = Ps, vs, ws
     mu = utils.mu_func_gen(config.kind, config.lmbd)
+    rn = config.row_normalized
     suffix = "_labeled" if labeled else ""
     if method == "direct":
         return getattr(rwk, "random_walk_kernel"+suffix)(P1, P2, v1, v2, w1, w2, mu, kind=config.kind)
     if method in ("cg", "fixed_point"):
         return getattr(rwk, f"random_walk_kernel_{method}{suffix}")(P1, P2, v1, v2, w1, w2, mu,
-                                                                     eps=config.solver_tol, max_iter=config.max_iter)
+            eps=config.solver_tol, max_iter=config.max_iter, row_normalized=rn)
     if method == "sylvester":
         return rwk.random_walk_kernel_sylvester(P1, P2, v1, v2, w1, w2, mu)
     if method == "mc":
         sample = mcrwk.random_walk_kernel_mc_features(Ps, vs, ws, mu, config.kind,
             n_length_samples=config.lengths if labeled else config.n_samples_mc,
             n_label_samples_per_length=config.n_label_samples_per_length, n_walk_reps=config.n_walk_reps,
-            q_sampling_kind=config.q_sampling_kind, seed=seed, labeled=labeled)
+            q_sampling_kind=config.q_sampling_kind, seed=seed, labeled=labeled,
+            length_beta=config.length_beta, row_normalized=rn)
         return float(sample.scale*(sample.features[0] @ sample.features[1]))
     if method == "gvoys":
         X = gvoys.random_walk_kernel_gvoys_features(Ps, vs, ws, labeled, anchor_fraction=config.anchor_fraction,
             kind=config.kind, lambda_coeff=config.lmbd, p_halt=config.p_halt,
-            nb_random_walks=config.n_samples_gvoys, seed=seed, block_size=config.block_size)
+            nb_random_walks=config.n_samples_gvoys, seed=seed, block_size=config.block_size, row_normalized=rn)
         return float(X[0] @ X[1])
     raise ValueError(f"unknown method: {method}")
 
@@ -120,7 +122,7 @@ def compute_pair(runs, Ps, vs, ws, config, labeled, seed, *, n_nodes, args, tag)
         if reason:
             records.append({**record, "status": "skipped", "reason": reason})
             continue
-        cfg = common.with_mc_budget(config, run["m"]) if run["method"] == "mc" else config
+        cfg = common.run_config(config, run)
         print(f"{tag} {run['name']} ...", end=" ", flush=True)
         t0 = time.perf_counter()
         try:
@@ -147,11 +149,13 @@ def run_size(n_nodes, args, config, labeled, c, repeat, tag):
     """All methods on k(G1, G2) of one pair with n_nodes vertices."""
     graphs = make_graphs(n_nodes, args, labeled, 10_000*repeat)
     seed = args.seed+repeat
-    Ps, vs, ws, input_time = common.timed_inputs(graphs, args.u_w_distribution, labeled, seed)
-    runs = common.expand_methods(args.methods, n_nodes, args.mc_fixed_m, c)
+    Ps, vs, ws, input_time = common.timed_inputs(graphs, args.u_w_distribution, labeled, seed, args.matrix)
+    config, setup = common.adapt_config(config, Ps, args, labeled, seed)
+    runs = common.expand_methods(args.methods, n_nodes, args.mc_fixed_m, c, args.solver_tols,
+                                 args.anchor_fractions, config.solver_tol)
     records = compute_pair(runs, Ps, vs, ws, config, labeled, seed, n_nodes=n_nodes, args=args, tag=tag)
     stats = {"n_nodes": n_nodes, "repeat": repeat, "labeled": labeled, "lmbd": config.lmbd,
-             "input_time_sec": input_time, **common.graph_stats(graphs, labeled)}
+             "setup": setup, "input_time_sec": input_time, **common.graph_stats(graphs, labeled)}
     return [{**stats, **record} for record in records]
 
 
@@ -171,15 +175,24 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     path = common.output_path(args)
-    payload = common.new_payload("scaling", args)
+    payload = common.resume_payload(path, "scaling", args)
+    done = {(r["case"], r["n_nodes"], r["repeat"]) for r in payload["records"]}
     config = common.kernel_config(args)
     for case in args.cases:
         labeled = case == "labeled"
-        c, calibration = synthetic_calibration(args, config, labeled, args.calibration_n)
-        if calibration:
-            payload["calibrations"].append({"case": case, "lmbd": config.lmbd, **calibration})
+        if all((case, n, r) in done for n in args.sizes for r in range(args.n_repeats)):
+            continue
+        previous = [x for x in payload["calibrations"] if x.get("case") == case]
+        if previous and "mc_matched" in args.methods:
+            c = previous[-1]["c"]
+        else:
+            c, calibration = synthetic_calibration(args, config, labeled, args.calibration_n)
+            if calibration:
+                payload["calibrations"].append({"case": case, "lmbd": config.lmbd, **calibration})
         for n_nodes in args.sizes:
             for repeat in range(args.n_repeats):
+                if (case, n_nodes, repeat) in done:
+                    continue
                 rows = run_size(n_nodes, args, config, labeled, c, repeat, f"[{case} N={n_nodes} r={repeat}]")
                 payload["records"] += [{"case": case, **row} for row in rows]
                 common.save(payload, path)

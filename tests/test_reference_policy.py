@@ -11,8 +11,8 @@ from unittest.mock import patch
 import networkx as nx
 import numpy as np
 
-import dataset_bench
-import synthetic_bench
+from legacy import dataset_bench
+from legacy import synthetic_bench
 from src import utils
 from src.benchmark import KernelConfig, method_skip_reason, planned_methods, reference_method
 

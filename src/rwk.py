@@ -1,4 +1,4 @@
-"""Direct and iterative references for normalized random-walk kernels."""
+"""Direct and iterative references for random-walk kernels (P = D^-1 A, or A with row_normalized=False)."""
 
 import numpy as np
 import scipy.linalg as la
@@ -109,15 +109,15 @@ def _operator(P1, P2, n1, n2, lam, labeled):
     return A, product
 
 
-def _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,labeled,solver):
+def _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,labeled,solver,row_normalized=True):
     """CG uses similarity-transformed symmetric inputs; GMRES uses P directly."""
     lam = kernel_parameter("geom", mu_func)
     positive_int(max_iter, "max_iter")
     if not np.isfinite(eps) or not 0 < eps < 1:
         raise ValueError("solver tolerance must be finite and between 0 and 1")
     if solver == "cg":
-        P1,v1,w1 = symmetric_inputs(P1,v1,w1,labeled)
-        P2,v2,w2 = symmetric_inputs(P2,v2,w2,labeled)
+        P1,v1,w1 = symmetric_inputs(P1,v1,w1,labeled,row_normalized)
+        P2,v2,w2 = symmetric_inputs(P2,v2,w2,labeled,row_normalized)
     n1,n2 = len(v1),len(v2)
     v,w = np.kron(v1,v2),np.kron(w1,w2)
     A,_ = _operator(P1,P2,n1,n2,lam,labeled)
@@ -150,21 +150,21 @@ def _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,labeled,solver):
     return float(v@x)
 
 
-def random_walk_kernel_fixed_point(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000):
-    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,False,"fixed_point")
+def random_walk_kernel_fixed_point(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000,row_normalized=True):
+    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,False,"fixed_point",row_normalized)
 
 
-def random_walk_kernel_fixed_point_labeled(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000):
-    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,True,"fixed_point")
+def random_walk_kernel_fixed_point_labeled(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000,row_normalized=True):
+    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,True,"fixed_point",row_normalized)
 
 
-def random_walk_kernel_cg(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000):
-    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,False,"cg")
+def random_walk_kernel_cg(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000,row_normalized=True):
+    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,False,"cg",row_normalized)
 
 
-def random_walk_kernel_cg_labeled(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000):
-    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,True,"cg")
+def random_walk_kernel_cg_labeled(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000,row_normalized=True):
+    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,True,"cg",row_normalized)
 
 
-def random_walk_kernel_gmres(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000,labeled=False):
-    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,labeled,"gmres")
+def random_walk_kernel_gmres(P1,P2,v1,v2,w1,w2,mu_func,eps=1e-10,max_iter=1000,labeled=False,row_normalized=True):
+    return _solve(P1,P2,v1,v2,w1,w2,mu_func,eps,max_iter,labeled,"gmres",row_normalized)

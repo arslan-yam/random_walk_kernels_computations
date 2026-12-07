@@ -101,7 +101,9 @@ independent graph realizations even when both arguments are the same graph.
 
 ## Running experiments
 
-Both main scripts expose their options through `--help`. Hyphenated flags and
+The original entry points now live in `legacy/` (kept for reproducibility of the
+AISTATS submission); the TMLR experiments are in `exps/` (see below). Both legacy
+scripts expose their options through `--help`. Hyphenated flags and
 historical underscore spellings are equivalent, for example
 `--n-samples-mc` and `--n_samples_mc`.
 
@@ -110,7 +112,7 @@ historical underscore spellings are equivalent, for example
 A small unlabeled comparison with nonuniform boundary weights:
 
 ```bash
-python synthetic_bench.py \
+python legacy/synthetic_bench.py \
   --graph-type ba --ba-m 2 --n-nodes 32 --n-graphs 5 \
   --kind geom --lmbd 0.3 --u-w-distribution normal \
   --methods direct series cg gvoys mc \
@@ -121,7 +123,7 @@ python synthetic_bench.py \
 An edge-labeled comparison with explicit nested sampling budgets:
 
 ```bash
-python synthetic_bench.py \
+python legacy/synthetic_bench.py \
   --graph-type er --n-nodes 32 --n-graphs 5 --p-er 0.1 \
   --labeled --n-labels 3 --u-w-distribution degree \
   --kind geom --lmbd 0.3 --methods direct cg gvoys mc \
@@ -138,7 +140,7 @@ are `direct`, `gvoys`, `mc`, and, without edge labels, `series`.
 Download/load a dataset, compute kernels, and run nested SVM cross-validation:
 
 ```bash
-python dataset_bench.py \
+python legacy/dataset_bench.py \
   --datasets MUTAG --root-dir tu_datasets \
   --max-graphs 100 --max-nodes-per-graph 50 --labeled \
   --kind geom --lmbd 0.3 --u-w-distribution degree \
@@ -335,14 +337,42 @@ TU dataset seeds are `seed + dataset_index`; use one dataset per command when
 reordering jobs should leave its inputs unchanged. Keep parameters, source
 revision, and dependency versions fixed when comparing results.
 
+## TMLR revision (unnormalized adjacency, baselines, cluster)
+
+The revision adds the classical RWK on the unnormalized adjacency `A`
+(`matrix="A"` in `KernelConfig`, `--matrix A` in `exps/`, `row_normalized=False`
+in the estimators) with `lambda = c / rho_max^2` (`src.utils.lambda_from_c`).
+With `A` the walk weight is a product of degrees, so MCRWK draws lengths from
+`(1-beta) beta^k` (`length_beta`); `src/variance.py` chooses beta from the
+second-moment condition `lambda^2 rho(M_q) < beta`.
+
+- `src/datasets.py`: TU loader (vertex/edge labels, attributes, weights) and walk matrices.
+- `src/exact.py`: exact Grams for all `c` in one pass; Gauss-Lanczos for continuous vertex kernels.
+- `src/truncation.py`, `src/wl.py`: truncated explicit features and the WL subtree baseline.
+- `src/mcrwk_rff.py`: MCRWK with random Fourier features (walk and mat-vec versions).
+- `src/sampling.py`: pilot of walk engines (R0-R5: legacy rows, grouped arcs, uniform index, alias,
+  lazy rows, vectorized walks) and label-sequence schemes (iid, Markov, empirical, free walks with
+  sparse sequence features, count sketch; prefix reuse; exact head k0); `exps/pilot_sampling.py`,
+  `exps/walk_engines.py`, `exps/pilot_report.py`.
+- `exps/predict.py`, `exps/rff.py`: prediction experiments (one method family per run);
+  `exps/scaling.py` gained `--solver-tols` and `--anchor-fractions`.
+- `scripts/`: cluster setup, data download and Slurm job generation; see `docs/CLUSTER.md`.
+
 ## Repository layout
 
-- `src/mcrwk.py`, `src/gvoys.py`: stochastic kernel estimators.
-- `src/rwk.py`, `src/gram.py`: reference solvers, Gram construction, and error metrics.
-- `src/normalization.py`, `src/_validation.py`: normalization and input checks.
-- `src/benchmark.py`: shared experiment configuration and input preparation.
-- `synthetic_bench.py`, `dataset_bench.py`: main experiment entry points.
-- `fixed_samples.py`, `kernel_kmeans.py`, `graph_gp.py`: auxiliary sample-budget,
-  clustering, and regression experiments, each with its own `--help`. Their
-  boundary weights currently use independent normalized uniform draws.
+- `src/`: library code.
+  - `mcrwk.py`, `gvoys.py`, `mcrwk_rff.py`: stochastic estimators (MCRWK, GVoys, MCRWK with RFF).
+  - `rwk.py`, `gram.py`, `exact.py`, `truncation.py`, `wl.py`: reference solvers, exact Grams and baselines.
+  - `variance.py`: choice of the length distribution from the second-moment condition.
+  - `datasets.py`: TU loader; `benchmark.py`: shared configuration and inputs;
+    `normalization.py`, `utils.py`, `_validation.py`: helpers.
+- `exps/`: TMLR experiments (`predict.py`, `rff.py`, `scaling.py`; shared code in
+  `common.py` and `protocol.py`).
+  - `exps/aistats/`: AISTATS-submission experiments, their README and runner notebook.
+- `scripts/`: cluster environment, data download, Slurm job generation.
+- `docs/`: `CLUSTER.md` (how to run on the cluster), `aistats_rebuttal/` (rebuttal notes and draft).
+- `legacy/`: first-generation scripts (`synthetic_bench.py`, `dataset_bench.py`,
+  `fixed_samples.py`, `kernel_kmeans.py`, `graph_gp.py`), notebooks and figures.
+  `exps/common.py` still imports `legacy.dataset_bench`. `legacy/rebuttal_scripts/`: one-off
+  rebuttal checks (unmaintained; the reusable parts are in `src/` and `exps/`).
 - `tests/`: mathematical and experiment regression checks.

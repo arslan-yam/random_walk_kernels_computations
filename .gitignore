@@ -215,3 +215,6 @@ results_v2/
 .DS_Store
 analysis
 examples
+# cluster job files and logs (scripts/make_jobs.py)
+jobs/
+logs/

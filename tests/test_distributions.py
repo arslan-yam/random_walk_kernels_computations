@@ -7,8 +7,8 @@ import networkx as nx
 import numpy as np
 from numpy.testing import assert_allclose, assert_array_equal
 
-from dataset_bench import parse_args as parse_tu_args
-from synthetic_bench import parse_args as parse_synthetic_args
+from legacy.dataset_bench import parse_args as parse_tu_args
+from legacy.synthetic_bench import parse_args as parse_synthetic_args
 from src import gram, utils
 from src.benchmark import build_inputs
 

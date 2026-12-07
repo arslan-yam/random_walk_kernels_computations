@@ -18,6 +18,7 @@ from ._validation import positive_int
 
 METHODS = ("direct", "cg", "gmres", "fixed_point", "sylvester", "series", "gvoys", "mc")
 DISTRIBUTIONS = ("uniform", "random", "normal", "degree")
+Q_KINDS = ("uniform", "random", "norm_fro", "norm_l1", "label_freq")
 DIRECT_NODE_LIMIT = 128
 CG_REFERENCE_MIN_NODES = 128
 
@@ -38,6 +39,12 @@ class KernelConfig:
     block_size: int = 64
     solver_tol: float = 1e-10
     max_iter: int = 5000
+    matrix: str = "P"
+    length_beta: float | None = None
+
+    @property
+    def row_normalized(self):
+        return self.matrix == "P"
 
     def validate(self):
         utils.mu_func_gen(self.kind, self.lmbd)
@@ -52,8 +59,12 @@ class KernelConfig:
             raise ValueError("require 0<p_halt<1 and 0<anchor_fraction<=1")
         if not np.isfinite(self.solver_tol) or not 0 < self.solver_tol < 1:
             raise ValueError("solver_tol must be between 0 and 1")
-        if self.q_sampling_kind not in {"uniform","random","norm_fro","norm_l1"}:
+        if self.q_sampling_kind not in Q_KINDS:
             raise ValueError("unknown label proposal")
+        if self.matrix not in utils.MATRICES:
+            raise ValueError(f"matrix must be one of {utils.MATRICES}")
+        if self.length_beta is not None and not 0 < self.length_beta < 1:
+            raise ValueError("length_beta must be in (0, 1)")
         if self.mc_diagonal not in {"unbiased","biased"}:
             raise ValueError("mc_diagonal must be unbiased or biased")
         return self
@@ -69,15 +80,17 @@ class KernelConfig:
 
 
 def compute_kernel(method, Ps,vs,ws,config,seed=42,labeled=False):
+    """Gram of one method; config.matrix "A" means the unnormalized adjacency (row_normalized=False)."""
     config.validate()
     mu = utils.mu_func_gen(config.kind,config.lmbd)
+    rn = config.row_normalized
     if method == "direct":
         return gram.gram_direct(Ps,vs,ws,mu,config.kind,labeled)
     if method in {"cg","gmres","fixed_point"}:
         if config.kind != "geom":
             raise ValueError(f"{method} supports only geom")
         return getattr(gram,"gram_"+method)(Ps,vs,ws,mu,labeled,
-                    eps=config.solver_tol,max_iter=config.max_iter)
+                    eps=config.solver_tol,max_iter=config.max_iter,row_normalized=rn)
     if method == "sylvester":
         if labeled or config.kind != "geom":
             raise ValueError("sylvester supports only unlabeled geom")
@@ -85,20 +98,23 @@ def compute_kernel(method, Ps,vs,ws,config,seed=42,labeled=False):
     if method == "series":
         if labeled:
             raise ValueError("series supports only unlabeled inputs")
-        return gram.gram_series(Ps,vs,ws,mu,config.kind,eps=config.solver_tol,max_iter=config.max_iter)
+        return gram.gram_series(Ps,vs,ws,mu,config.kind,eps=config.solver_tol,max_iter=config.max_iter,
+                                row_normalized=rn)
     if method == "gvoys":
         fun = gvoys.random_walk_kernel_gvoys_labeled_dataset if labeled else gvoys.random_walk_kernel_gvoys_dataset
         return fun(Ps,vs,ws,kind=config.kind,lambda_coeff=config.lmbd,
                    p_halt=config.p_halt,anchor_fraction=config.anchor_fraction,
-                   nb_random_walks=config.n_samples_gvoys,seed=seed,block_size=config.block_size)
+                   nb_random_walks=config.n_samples_gvoys,seed=seed,block_size=config.block_size,
+                   row_normalized=rn)
     if method == "mc":
         if labeled:
             return mcrwk.random_walk_kernel_mc_labeled_dataset(Ps,vs,ws,mu,config.kind,
                 n_length_samples=config.lengths,n_label_samples_per_length=config.n_label_samples_per_length,
                 n_walk_reps=config.n_walk_reps,q_sampling_kind=config.q_sampling_kind,seed=seed,
-                diagonal=config.mc_diagonal)
+                diagonal=config.mc_diagonal,length_beta=config.length_beta,row_normalized=rn)
         return mcrwk.random_walk_kernel_mc_dataset(Ps,vs,ws,mu,config.kind,config.n_samples_mc,seed,
-                                                   diagonal=config.mc_diagonal)
+                                                   diagonal=config.mc_diagonal,length_beta=config.length_beta,
+                                                   row_normalized=rn)
     raise ValueError(f"unknown method: {method}")
 
 
@@ -117,7 +133,7 @@ def add_kernel_arguments(parser,default_mc=200):
     option(parser,"n_length_samples",type=int,help="Explicit labeled length count; overrides MC feature-budget derivation.")
     option(parser,"n_label_samples_per_length",type=int,default=1)
     option(parser,"n_walk_reps",type=int,default=1,help="Walks averaged inside EACH labeled replica.")
-    option(parser,"q_sampling_kind",choices=["uniform","norm_fro","norm_l1","random"],default="uniform")
+    option(parser,"q_sampling_kind",choices=list(Q_KINDS),default="uniform")
     option(parser,"mc_diagonal",choices=["unbiased","biased"],default="unbiased",
            help="MC diagonal: replica cross product (unbiased) or averaged-feature square (biased, PSD).")
     option(parser,"p_halt",type=float,default=0.2)
@@ -137,14 +153,14 @@ def config_from_args(args, graphs, sample_multiplier=1):
         # Avoid lambda=1 for matchings and division by zero for edgeless graphs.
         lam = 1/max(2,max_degree)**2
     fields = KernelConfig.__dataclass_fields__
-    values = {key:getattr(args,key) for key in fields}
+    values = {key:getattr(args,key) for key in fields if hasattr(args,key)}
     values["lmbd"] = lam
     values["n_samples_mc"] *= sample_multiplier
     return KernelConfig(**values).validate()
 
 
-def build_inputs(graphs,distribution="uniform",labeled=False,seed=42):
-    """Build P and boundary probabilities using a shared, explicit RNG stream.
+def build_inputs(graphs,distribution="uniform",labeled=False,seed=42,matrix="P"):
+    """Build P (or A with matrix="A") and boundary probabilities using a shared, explicit RNG stream.
 
     random/normal draw v and w independently. uniform/degree set v=w;
     degree uses adjacency row sums, with uniform fallback on edgeless graphs.
@@ -157,7 +173,7 @@ def build_inputs(graphs,distribution="uniform",labeled=False,seed=42):
         n = len(graph)
         if n == 0:
             raise ValueError("empty graphs are not supported")
-        Ps.append(utils.normalized_adj_matrix_labeled(graph) if labeled else utils.normalized_adj_matrix(graph))
+        Ps.append(utils.walk_matrix(graph, matrix, labeled))
         if distribution == "uniform":
             vs.append(utils.uniform_dist(n)); ws.append(utils.uniform_dist(n))
         elif distribution == "random":

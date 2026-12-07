@@ -43,7 +43,8 @@ def toy_graphs():
 
 class ExpsTests(unittest.TestCase):
     def run_script(self, script, *args):
-        result = subprocess.run([sys.executable, str(ROOT/"exps"/script), *args],
+        folder = ROOT/"exps" if script == "scaling.py" else ROOT/"exps"/"aistats"
+        result = subprocess.run([sys.executable, str(folder/script), *args],
                                 cwd=ROOT, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout[-2000:]+result.stderr[-2000:])
         return result
@@ -189,7 +190,7 @@ class ExpsTests(unittest.TestCase):
             self.assertTrue((Path(tmp)/"n_TOYC_lambda0.3.png").exists())
 
     def test_feature_normalization_matches_gram_normalization(self):
-        from dataset_bench import normalize_gram_matrix
+        from legacy.dataset_bench import normalize_gram_matrix
         rng = np.random.default_rng(1)
         X = rng.standard_normal((12, 30))
         rows = X/np.linalg.norm(X, axis=1)[:, None]
@@ -209,7 +210,7 @@ class ExpsTests(unittest.TestCase):
         self.assertGreater(result["mean_r2"], 0.8)
 
     def test_proposals_follow_label_frequencies(self):
-        from exps.q_sampling import Labeled, proposal
+        from exps.aistats.q_sampling import Labeled, proposal
         data = Labeled("toy", [], None, "classification", [], [], [], [0, 1], np.array([0.8, 0.2]),
                        np.array([0.5, 0.1]), {})
         q = lambda spec, eps=0.: np.array(list(proposal(spec, data, eps, None).values()))
@@ -239,7 +240,7 @@ class ExpsTests(unittest.TestCase):
             self.assertTrue((Path(tmp)/"convergence_required_m.md").exists())
 
     def test_ridge_on_features_equals_kernel_ridge(self):
-        from exps.ridge import Ridge
+        from exps.aistats.ridge import Ridge
         rng = np.random.default_rng(0)
         X = rng.standard_normal((30, 5))
         train, test = np.arange(20), np.arange(20, 30)

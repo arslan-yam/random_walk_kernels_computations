@@ -36,6 +36,22 @@ def sample_length(kind, mu_func, rng, size=None):
     return rng.poisson(lam, size=size) if kind == "exp" else rng.geometric(1-lam, size=size)-1
 
 
+def length_weights(kind, mu_func, lengths, beta):
+    """mu_K / pi_K for lengths drawn from pi_k = (1 - beta) beta^k (geometric proposal).
+
+    With this proposal the second moment of the labeled estimator is
+    sum_k mu_k^2 / pi_k * (v1 x v2)^T M_q^k (w1^2 x w2^2), finite iff
+    lam^2 rho(M_q) < beta < 1 for the geometric kernel (lam rho(M_q) < 1 with mu/C).
+    """
+    lam = kernel_parameter(kind, mu_func)
+    k = np.asarray(lengths, dtype=float)
+    with np.errstate(divide="ignore"):
+        log_mu = k * math.log(lam) if lam > 0 else np.where(k == 0, 0.0, -np.inf)
+    if kind == "exp":
+        log_mu = log_mu - np.array([math.lgamma(x + 1) for x in k])
+    return np.exp(log_mu - math.log1p(-beta) - k * math.log(beta))
+
+
 def _rows(P):
     """Cache CSR row CDFs once, including row masses for importance weights."""
     rows = []
@@ -150,6 +166,10 @@ def q_sampling_dataset(Ps, all_labels, q_sampling_kind="uniform", rng=None):
         return np.ones(d) / d
     if q_sampling_kind == "random":
         return _proposal(rng.random(d))
+    if q_sampling_kind == "label_freq":
+        # q_l proportional to the number of arcs with label l in the dataset.
+        return _proposal(np.array([sum(sp.csr_matrix(P[lab]).nnz for P in Ps if lab in P)
+                                   for lab in all_labels], dtype=float))
     if q_sampling_kind not in {"norm_fro", "norm_l1"}:
         raise ValueError("unknown q_sampling_kind")
     scores = np.array([sum(_norm(sp.csr_matrix(P[lab]), q_sampling_kind)
@@ -184,19 +204,50 @@ class Features(NamedTuple):
     features: np.ndarray
     scale: float
     diagonal: np.ndarray
+    lengths: np.ndarray | None = None          # walk length of every column
+    cross_by_length: np.ndarray | None = None  # (graphs, max length + 1): sum of a_j b_j over columns of each length
 
 
-def _sample(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled, diagnostics=None):
+def reweight(sample, factors):
+    """Features of the same walks for another length law: column j is multiplied by factors[K_j].
+
+    With geometric lengths (length_beta) and lambda' = r lambda, factors[k] = r^(k/2)
+    gives the Gram of lambda' without new walks (the walks do not depend on lambda).
+    """
+    if sample.lengths is None or sample.cross_by_length is None:
+        raise ValueError("this sample carries no per-column lengths")
+    factors = np.asarray(factors, dtype=float)
+    K = sample.cross_by_length.shape[1]
+    diagonal = sample.scale * (sample.cross_by_length * factors[:K]**2).sum(1)
+    return Features(sample.features * factors[sample.lengths], sample.scale, diagonal, sample.lengths,
+                    sample.cross_by_length * factors[:K]**2)
+
+
+def _sample(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled, diagnostics=None,
+            length_beta=None, row_normalized=True):
+    """length_beta=None draws lengths from mu/C (weight C); a float beta in (0, 1)
+    draws them from (1 - beta) beta^k with per-column weight mu_K / pi_K instead."""
     m = positive_int(m, "n_length_samples")
     n = positive_int(n, "n_label_samples_per_length")
     reps = positive_int(reps, "n_walk_reps")
-    C = kernel_normalizer(kind, mu_func)
-    data = dataset_inputs(Ps, vs, ws, labeled)
+    if length_beta is None:
+        C = kernel_normalizer(kind, mu_func)
+    else:
+        if not 0 < float(length_beta) < 1:
+            raise ValueError("length_beta must be in (0, 1)")
+        kernel_parameter(kind, mu_func)
+        C = 1.0
+    data = dataset_inputs(Ps, vs, ws, labeled, row_normalized)
     if not data:
         return Features(np.empty((0, m*n)), C/(m*n), np.empty(0))
     streams = np.random.SeedSequence(seed).spawn(1 + 2 * len(data))
     shared_rng = np.random.default_rng(streams[0])
-    base_lengths = sample_length(kind, mu_func, shared_rng, size=m)
+    if length_beta is None:
+        base_lengths = sample_length(kind, mu_func, shared_rng, size=m)
+        column_scale = None
+    else:
+        base_lengths = shared_rng.geometric(1 - length_beta, size=m) - 1
+        column_scale = np.repeat(np.sqrt(length_weights(kind, mu_func, base_lengths, length_beta)), n)
     lengths = np.repeat(base_lengths, n)
     sequences = None
     log_probs = np.zeros(len(lengths))
@@ -216,6 +267,7 @@ def _sample(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled, diag
     # Keep just averaged features and one cross-product scalar per graph.
     means = np.empty((len(data), len(lengths)))
     cross = np.empty(len(data))
+    by_length = np.zeros((len(data), int(lengths.max()) + 1 if len(lengths) else 1))
     stats = {} if diagnostics is not None else None
     for i, (P, v, w) in enumerate(data):
         rows = {lab: _rows(M) for lab, M in P.items()} if labeled else _rows(P)
@@ -223,18 +275,22 @@ def _sample(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled, diag
                       np.random.default_rng(streams[1+2*i]), stats)
         b = _features(rows, v, w, lengths, sequences, log_probs, reps,
                       np.random.default_rng(streams[2+2*i]), stats)
+        if column_scale is not None:
+            a, b = a * column_scale, b * column_scale
         means[i] = (a+b)*0.5
         cross[i] = C * np.mean(a*b)
+        by_length[i] = np.bincount(lengths, weights=a*b, minlength=by_length.shape[1])
     if diagnostics is not None:
         diagnostics.update(_diagnostics(means, stats, dict(zip(labels, q)) if labeled else None))
-    return Features(means, C / len(lengths), cross)
+    return Features(means, C / len(lengths), cross, lengths, by_length)
 
 
 def _estimate(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled,
-              diagnostics=None, diagonal="unbiased"):
+              diagnostics=None, diagonal="unbiased", length_beta=None, row_normalized=True):
     if diagonal not in DIAGONALS:
         raise ValueError(f"diagonal must be one of {DIAGONALS}")
-    sample = _sample(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled, diagnostics)
+    sample = _sample(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled, diagnostics,
+                     length_beta, row_normalized)
     biased = sample.scale * (sample.features @ sample.features.T)
     unbiased = None
     if diagonal != "biased":
@@ -248,7 +304,7 @@ def _estimate(Ps, vs, ws, mu_func, kind, m, n, reps, proposal, seed, labeled,
 
 def random_walk_kernel_mc_features(Ps, vs, ws, mu_func, kind, n_length_samples=200,
         n_label_samples_per_length=1, n_walk_reps=1, q_sampling_kind="uniform", seed=42,
-        labeled=False, diagnostics=None):
+        labeled=False, diagnostics=None, length_beta=None, row_normalized=True):
     """Features of the same run as the dataset Gram functions (same seed, same walks).
 
     Returns Features(F, scale, unbiased_diagonal): scale * F F^T is the biased
@@ -259,7 +315,7 @@ def random_walk_kernel_mc_features(Ps, vs, ws, mu_func, kind, n_length_samples=2
     if not labeled:
         n_label_samples_per_length, n_walk_reps, q_sampling_kind = 1, 1, "uniform"
     sample = _sample(Ps, vs, ws, mu_func, kind, n_length_samples, n_label_samples_per_length,
-                     n_walk_reps, q_sampling_kind, seed, labeled, diagnostics)
+                     n_walk_reps, q_sampling_kind, seed, labeled, diagnostics, length_beta, row_normalized)
     if not np.isfinite(sample.features).all() or not np.isfinite(sample.diagonal).all():
         raise FloatingPointError("non-finite MC features; change proposal/lambda")
     return sample
@@ -283,13 +339,15 @@ def _diagnostics(features, stats, q):
     return out
 
 
-def random_walk_kernel_mc_dataset(Ps, vs, ws, mu_func, kind, n_samples=100, seed=42, diagonal="unbiased"):
+def random_walk_kernel_mc_dataset(Ps, vs, ws, mu_func, kind, n_samples=100, seed=42, diagonal="unbiased",
+                                  length_beta=None, row_normalized=True):
     """Gram estimate; n_samples shared lengths, two walks per feature.
 
     diagonal: "unbiased" (replica cross product), "biased" (PSD, ridge-like)
     or "both", which returns (unbiased, biased) from the same walks.
     """
-    return _estimate(Ps, vs, ws, mu_func, kind, n_samples, 1, 1, "uniform", seed, False, diagonal=diagonal)
+    return _estimate(Ps, vs, ws, mu_func, kind, n_samples, 1, 1, "uniform", seed, False, diagonal=diagonal,
+                     length_beta=length_beta, row_normalized=row_normalized)
 
 
 def random_walk_kernel_mc(P1, P2, v1, v2, w1, w2, mu_func, kind, n_samples=100, seed=42):
@@ -300,7 +358,8 @@ def random_walk_kernel_mc(P1, P2, v1, v2, w1, w2, mu_func, kind, n_samples=100, 
 
 def random_walk_kernel_mc_labeled_dataset(Ps, vs, ws, mu_func, kind,
         n_length_samples=200, n_label_samples_per_length=50, n_walk_reps=1,
-        q_sampling_kind="uniform", seed=42, diagnostics=None, diagonal="unbiased"):
+        q_sampling_kind="uniform", seed=42, diagnostics=None, diagonal="unbiased",
+        length_beta=None, row_normalized=True):
     """Unbiased labeled Gram; each replica averages n_walk_reps trajectories.
 
     There are m independent lengths, NOT m*n independent outer samples.
@@ -309,10 +368,12 @@ def random_walk_kernel_mc_labeled_dataset(Ps, vs, ws, mu_func, kind,
     q_sampling_kind may be an explicit {label: probability} mapping. A dict
     passed as diagnostics receives walk counts, feature degeneracy and q.
     diagonal is "unbiased", "biased" or "both", as in the unlabeled API.
+    length_beta draws lengths from (1 - beta) beta^k with weights mu_K / pi_K
+    (see length_weights); row_normalized=False accepts unnormalized matrices.
     """
     return _estimate(Ps, vs, ws, mu_func, kind, n_length_samples,
                      n_label_samples_per_length, n_walk_reps, q_sampling_kind, seed, True,
-                     diagnostics, diagonal)
+                     diagnostics, diagonal, length_beta, row_normalized)
 
 
 def random_walk_kernel_mc_labeled(P1, P2, v1, v2, w1, w2, mu_func, kind,

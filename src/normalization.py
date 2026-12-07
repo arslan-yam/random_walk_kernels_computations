@@ -6,7 +6,7 @@ import scipy.sparse as sp
 from ._validation import normalized_input
 
 
-def symmetric_inputs(P, v, w, labeled=False):
+def symmetric_inputs(P, v, w, labeled=False, row_normalized=True):
     """Return S, v/sqrt(d), sqrt(d)*w with P = D^-1/2 S D^1/2.
 
     A positive reversible measure d is recovered from detailed balance on each
@@ -14,8 +14,10 @@ def symmetric_inputs(P, v, w, labeled=False):
     This accepts weighted undirected graphs and preserves absorbing isolates
     (unlabeled) or zero rows (labeled). Directed/non-reversible inputs are
     rejected rather than silently changing the target kernel.
+    row_normalized=False accepts unnormalized symmetric matrices (A), for
+    which the measure is constant and S = A.
     """
-    P, v, w = normalized_input(P, v, w, labeled)
+    P, v, w = normalized_input(P, v, w, labeled, row_normalized)
     n = len(v)
     total = sum(P.values(), sp.csr_matrix((n,n))) if labeled else P
     total = total.tocsr()

@@ -25,42 +25,54 @@ def gram_sylvester(Ps,vs,ws,mu_func):
     return _pairwise(Ps,vs,ws,rwk.random_walk_kernel_sylvester,mu_func=mu_func)
 
 
-def gram_fixed_point(Ps,vs,ws,mu_func,labeled=False,eps=1e-10,max_iter=5000):
+def gram_fixed_point(Ps,vs,ws,mu_func,labeled=False,eps=1e-10,max_iter=5000,row_normalized=True):
     fun = rwk.random_walk_kernel_fixed_point_labeled if labeled else rwk.random_walk_kernel_fixed_point
-    return _pairwise(Ps,vs,ws,fun,mu_func=mu_func,eps=eps,max_iter=max_iter)
+    return _pairwise(Ps,vs,ws,fun,mu_func=mu_func,eps=eps,max_iter=max_iter,row_normalized=row_normalized)
 
 
-def gram_cg(Ps,vs,ws,mu_func,labeled=False,eps=1e-10,max_iter=5000):
+def gram_cg(Ps,vs,ws,mu_func,labeled=False,eps=1e-10,max_iter=5000,row_normalized=True):
     fun = rwk.random_walk_kernel_cg_labeled if labeled else rwk.random_walk_kernel_cg
-    return _pairwise(Ps,vs,ws,fun,mu_func=mu_func,eps=eps,max_iter=max_iter)
+    return _pairwise(Ps,vs,ws,fun,mu_func=mu_func,eps=eps,max_iter=max_iter,row_normalized=row_normalized)
 
 
-def gram_gmres(Ps,vs,ws,mu_func,labeled=False,eps=1e-10,max_iter=5000):
+def gram_gmres(Ps,vs,ws,mu_func,labeled=False,eps=1e-10,max_iter=5000,row_normalized=True):
     return _pairwise(Ps,vs,ws,rwk.random_walk_kernel_gmres,mu_func=mu_func,
-                     eps=eps,max_iter=max_iter,labeled=labeled)
+                     eps=eps,max_iter=max_iter,labeled=labeled,row_normalized=row_normalized)
 
 
-def gram_series(Ps,vs,ws,mu_func,kind="geom",eps=1e-12,max_iter=5000):
-    """Deterministic unlabeled features; absolute entrywise tail <= eps.
+def gram_series(Ps,vs,ws,mu_func,kind="geom",eps=1e-12,max_iter=5000,row_normalized=True,rho=None):
+    """Deterministic unlabeled truncation: H H^T with H[:, k] = sqrt(mu_k) v^T W^k w; tail <= eps.
 
-    Requires row-substochastic matrices and nonnegative boundary vectors.
-    The geometric tail is analytic; the exponential tail uses Poisson survival.
+    P (row-substochastic): |v^T P^k w| <= max w, so the entrywise tail is
+    max(w)^2 * sum_{j>k} mu_j. A (row_normalized=False) needs rho >= max_G
+    rho(A_G) of symmetric A: |v^T A^k w| <= |v| |w| rho^k, so the tail is
+    max(|v| |w|)^2 * sum_{j>k} mu_j rho^(2j), i.e. the P bound with
+    lambda * rho^2 = c in place of lambda. Cost O(k_max |E|) per graph.
     """
     from scipy.stats import poisson
     lam = kernel_parameter(kind,mu_func)
     positive_int(max_iter,"max_iter")
     if not np.isfinite(eps) or eps <= 0:
         raise ValueError("eps must be positive and finite")
-    data = dataset_inputs(Ps,vs,ws)
+    data = dataset_inputs(Ps,vs,ws,row_normalized=row_normalized)
     if not data:
         return np.empty((0,0))
+    if row_normalized:
+        bound, scale = max(np.max(w) for _,_,w in data)**2, 1.0
+    else:
+        if rho is None:
+            from .utils import rho_max
+            rho = rho_max([P for P,_,_ in data])
+        bound, scale = max(np.linalg.norm(v)*np.linalg.norm(w) for _,v,w in data)**2, rho**2
+    t = lam*scale
+    if kind == "geom" and t >= 1:
+        raise ValueError("series needs lambda * rho_max^2 < 1")
     states = [w.copy() for _,_,w in data]
-    bound = max(np.max(w) for _,_,w in data)**2
     features = []
     coefficient = 1.0
     for k in range(max_iter):
         features.append([np.sqrt(coefficient)*float(v@z) for (_,v,_),z in zip(data,states)])
-        tail = lam**(k+1)/(1-lam) if kind == "geom" else np.exp(lam)*poisson.sf(k,lam)
+        tail = t**(k+1)/(1-t) if kind == "geom" else np.exp(t)*poisson.sf(k,t)
         if bound*tail <= eps:
             H = np.asarray(features).T
             return H@H.T
