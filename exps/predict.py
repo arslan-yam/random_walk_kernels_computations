@@ -140,6 +140,9 @@ def family_exact(a, mats, vs, ws, rho):
     elif a.parts > 1 and path.with_name(f"{path.stem}.part{a.part}of{a.parts}.npz").exists():
         print("part already computed", flush=True)
         return None
+    elif a.dataset in datasets.SAME_GRAPHS:
+        raise SystemExit(f"{path} missing: compute it for {datasets.SAME_GRAPHS[a.dataset]} first "
+                         f"({a.dataset} only reuses that Gram)")
     else:
         grams, info = exact.grams(mats, vs, ws, a.cs, rho, part=a.part, parts=a.parts, chunk_nodes=a.chunk_nodes) \
             if isinstance(mats[0], dict) else exact.grams(mats, vs, ws, a.cs, rho)
@@ -231,7 +234,7 @@ def main(argv=None):
     built = None
     for seed in a.seeds:
         if seeded or built is None:
-            if seeded and all(results.done(seed=seed, selection="cv", diagonal=d)
+            if seeded and all(results.done(seed=seed, selection="cv" if data.split is None else "valid", diagonal=d)
                               for d in (("biased", "unbiased") if a.family == "mc" else ("psd",))):
                 continue
             t0 = time.perf_counter()
@@ -254,6 +257,18 @@ def main(argv=None):
                 if not results.done(seed=seed, selection="none", diagonal=diagonal):
                     results.add({"seed": seed, "selection": "none", "diagonal": diagonal, "gram_sec": sec,
                                  "info": info, "errors": errs})
+                continue
+            if data.split is not None:                      # fixed benchmark split (LRGB): valid picks, test reported
+                if results.done(seed=seed, selection="valid", diagonal=diagonal):
+                    continue
+                t0 = time.perf_counter()
+                res = protocol.fixed_split(Ks, y, data.task, data.split)
+                res["selected_name"] = kernels_named[res["selected_kernel"]]
+                results.add({"seed": seed, "selection": "valid", "diagonal": diagonal, "score": res["score"],
+                             "result": res, "gram_sec": sec, "eval_sec": time.perf_counter() - t0, "info": info,
+                             "errors": errs})
+                print(f"  seed {seed} {diagonal:8s} valid: test {res['metric']} {res['score']:.4f} "
+                      f"(valid {res['valid']:.4f}, kernel {res['selected_name']:g})", flush=True)
                 continue
             selections = [("cv", list(range(len(Ks))))] + [(f"{k:g}", [i]) for i, k in enumerate(kernels_named)]
             for selection, idx in selections:

@@ -47,7 +47,7 @@ Check `logs/smoke/*.out` and `results/tmlr/smoke/`, `results/tmlr/predict/MUTAG/
 | `rff` | Letter x3, Fingerprint, Cuneiform, ENZYMES: exact Gaussian vertex kernel, RFF walk and matvec, WL | 62 |
 | `pilot` | sampling schemes of MCRWK (`src/sampling.py`): iid (current), markov, emp, free + sketch, each x prefix {0,1} x exact head k0 {-1,1,2} x m {1e3,1e4} x seeds 41-43, both diagonals, nested CV; MUTAG (none, edge), PTC_MR, AIDS, Mutagenicity (1000), NCI1 (1000, vertex), PROTEINS (vertex), D&D (400, vertex); one exact job per dataset first | 38 |
 | `engines` | walk engines R0-R5: preparation time and ns per step on six TU label modes and BA N = 512..8192 | 7 |
-| `peptides` | exact Grams of the full Peptides-func (15 535 graphs, W=A; edge, composite; -full composite) in 32 parts + merge, no evaluation (~90 CPU-hours for edge, measured on 300 graphs; merge peaks at ~10 GB); Peptides-struct reuses them (`SAME_GRAPHS`). Sampling pilot (iid, markov, emp, free) on a 2000-graph subset, errors and times only | 114 |
+| `peptides` | exact Grams of the full Peptides-func (15 535 graphs, W=A; edge, composite; -full composite) in 32 parts + merge, no evaluation (~90 CPU-hours for edge, measured on 300 graphs; merge peaks at ~10 GB); Peptides-struct reuses them (`SAME_GRAPHS`). Sampling pilot (iid, markov, emp, free) on a 2000-graph subset, errors and times only. Evaluation on the LRGB split (`protocol.fixed_split`): exact kernel after the merge and WL (composite), func = one-vs-rest SVC, mean test AP; struct = kernel ridge, mean test MAE; valid picks c / h and the penalty | 124 |
 
 ```bash
 python scripts/make_jobs.py scaling --account <proj> --submit

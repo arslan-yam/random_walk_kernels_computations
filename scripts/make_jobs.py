@@ -22,6 +22,8 @@ Campaigns:
            full Peptides-func (W = A, PEPTIDES label modes) in PEPTIDE_PARTS jobs merged without
            evaluation (Peptides-struct has the same graphs and reuses them), and the sampling
            pilot on a PEPTIDE_SUB-graph subset (its own exact Grams first), errors and times only.
+           Evaluation on the LRGB split (exps/protocol.fixed_split): func (AP) and struct (MAE) of
+           the exact kernel after its merge, and WL (composite labels) for every Peptides set.
 
 Rules of the cluster (docs: ~/Desktop/hse_hpc_cluster.md): -c 1 (single-threaded jobs, full
 CPU load), always -t, -A <project>, --constraint=type_d for comparable timings, no --mem,
@@ -211,9 +213,17 @@ def campaign_peptides(a):
                 ids.append(jobs[-1].name)
             jobs.append(Job(slug("ex", base, "merge"), predict(dataset, labels, "A", "exact",
                             f"--parts {PEPTIDE_PARTS} --merge --no-eval"), "1-00:00:00", after=ids))
+            merge = jobs[-1].name
+            for target in (dataset, dataset.replace("func", "struct")):      # struct reuses the func Gram
+                jobs.append(Job(slug("ev", target, labels, "exact"), predict(target, labels, "A", "exact", "--seeds 41"),
+                                "5-00:00:00", after=[merge]))
             common = f"--dataset {dataset} --labels {labels} --max-graphs {PEPTIDE_SUB} --no-eval"
             pbase = slug("pi", dataset, labels)
             jobs.append(Job(slug(pbase, "exact"), f"{PY} exps/pilot_sampling.py {common} --exact-only", "2-00:00:00"))
+            for target in (dataset, dataset.replace("func", "struct")):
+                if labels == "composite":
+                    jobs.append(Job(slug("wl", target, labels), predict(target, labels, "A", "wl", "--seeds 41"),
+                                    "5-00:00:00"))
             for scheme in ("iid", "markov", "emp", "free"):
                 jobs.append(Job(slug(pbase, scheme), f"{PY} exps/pilot_sampling.py {common} --schemes {scheme} "
                                 f"--ms {' '.join(map(str, a.pilot_ms))} --k0s {' '.join(map(str, a.pilot_k0s))}",
